@@ -238,14 +238,44 @@ perform_wordpress_checks() {
     # Run WordPress checks as the target user
     sudo -u "$user" bash -c "
         $wp_cli option get home --path=\"$site_path\" --skip-plugins --skip-themes 2>/dev/null
-        
-        printf '\n${BOLD}Checking WordPress Version${RESET}\n'
-        version_check=\$($wp_cli core check-update --format=count 2>/dev/null)
-        if [[ \${version_check:-0} -eq 0 ]]; then
-            printf '\nWordPress core is at the latest version\n'
-        else
-            printf '\nWordPress core update available\n'
+        local path="$1"
+        local wp_cli="$2"
+
+        printf '\n%sChecking WordPress Version%s\n' \"$BOLD\" \"$RESET\"
+
+        local version
+        local version_status
+        local printable_version_status=''
+
+        version=$($wp_cli core version --path=\"$path\" 2>/dev/null)
+
+        if [[ -z \"$version\" ]]; then
+            printf '\nUnable to determine the installed WordPress version\n'
+            return 1
         fi
+
+        version_status=\"$(curl -fsS --max-time 10 \
+            'https://api.wordpress.org/core/stable-check/1.0/' 2>/dev/null |
+            grep -F \"\"$version\"\" |
+            head -1 |
+            cut -d'\"' -f4)\"
+
+        if [[ -n \"$version_status\" ]]; then
+            printable_version_status=\" ($version_status)\"
+        else
+            printable_version_status=\" (status unavailable)\"
+        fi
+
+        printf '\nInstalled WordPress version: %s%s\n' \
+            \"$version\" \"$printable_version_status\"
+        
+       # printf '\n${BOLD}Checking WordPress Version${RESET}\n'
+       # version_check=\$($wp_cli core check-update --format=count 2>/dev/null)
+       # if [[ \${version_check:-0} -eq 0 ]]; then
+       #     printf '\nWordPress core is at the latest version\n'
+       # else
+       #     printf '\nWordPress core update available\n'
+       # fi
         
         core=\$($wp_cli core verify-checksums --path=\"$site_path\" --skip-plugins --skip-themes 2>&1)
         printf '\n${BOLD}Files Failed Checksum Verification:${RESET}\n'
