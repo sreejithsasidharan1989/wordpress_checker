@@ -4,29 +4,21 @@
 # WordPress Checker - Refactored Functions #
 #############################################
 
-# ===== Global Variables =====
 TARGET_USER=""
 BOLD=""
 RESET=""
 
-# ===== Color Formatting =====
 setup_colors() {
     if [ -t 1 ]; then
         BOLD="\033[1m"
         RESET="\033[0m"
-    else
-        BOLD=""
-        RESET=""
     fi
 }
 
-# ===== Script Mode & Arguments =====
 check_script_mode() {
     while getopts ":u:" opt; do
         case "$opt" in
-            u)
-                TARGET_USER="$OPTARG"
-                ;;
+            u) TARGET_USER="$OPTARG" ;;
             \?)
                 echo "Usage: $0 [-u username]"
                 echo "  -u username    Scan WordPress sites for a specific user only"
@@ -41,7 +33,6 @@ check_script_mode() {
     done
 }
 
-# ===== Dependency Check =====
 check_dependencies() {
     if ! command -v jq >/dev/null 2>&1; then
         printf '\njq is not installed. This script requires jq to process the plugin list.\n'
@@ -49,7 +40,6 @@ check_dependencies() {
     fi
 }
 
-# ===== Control Panel Detection =====
 detect_control_panel() {
     if [ -d /usr/local/cpanel ]; then
         echo "cpanel"
@@ -62,92 +52,46 @@ detect_control_panel() {
     fi
 }
 
-# ===== WordPress Detection Functions =====
 is_valid_wordpress_install() {
     local path="$1"
-    
-    # Check for essential WordPress directories and files
-    if [ ! -f "$path/wp-config.php" ] ||
-       [ ! -d "$path/wp-content" ] ||
-       [ ! -d "$path/wp-includes" ]; then
-        return 1
-    fi
-    return 0
+    [ -f "$path/wp-config.php" ] && [ -d "$path/wp-content" ] && [ -d "$path/wp-includes" ]
 }
 
-# ===== Directory Scanning Functions =====
 find_wordpress_sites() {
-    local user="$1"
-    local home="/home/$user"
-    
-    # Check if home directory exists and is accessible
-    if [ ! -d "$home" ]; then
-        return 0
-    fi
-    
-    # Search for WordPress installations in common directories
-    local search_dirs=(
-        "$home/public_html"
-        "$home/www"
-        "$home/htdocs"
-        "$home"
-    )
-    
+    local user="$1" home="/home/$user"
+    [ -d "$home" ] || return 0
+
+    local search_dir wp_config path
+    local search_dirs=("$home/public_html" "$home/www" "$home/htdocs" "$home")
     for search_dir in "${search_dirs[@]}"; do
-        if [ ! -d "$search_dir" ] || [ ! -r "$search_dir" ]; then
-            continue
-        fi
-        
-        # Look for wp-config.php in this directory and subdirectories (max depth 2)
-        find "$search_dir" -maxdepth 4 -type f -name "wp-config.php" 2>/dev/null | while read -r wp_config; do
-            local path=$(dirname "$wp_config")
-            if is_valid_wordpress_install "$path"; then
-                echo "$path"
-            fi
-        done
+        [ -d "$search_dir" ] && [ -r "$search_dir" ] || continue
+        while IFS= read -r wp_config; do
+            path=$(dirname "$wp_config")
+            is_valid_wordpress_install "$path" && echo "$path"
+        done < <(find "$search_dir" -maxdepth 4 -type f -name wp-config.php 2>/dev/null)
     done
 }
 
 get_home_from_user() {
-    local user="$1"
-    getent passwd "$user" 2>/dev/null | awk -F: '{print $6}'
+    getent passwd "$1" 2>/dev/null | awk -F: '{print $6}'
 }
 
 get_all_cPanel_users() {
-    # Get all users from /etc/trueuserdomains
-    cut -d: -f1 /etc/trueuserdomains 2>/dev/null | while read -r user; do
-        # Skip empty lines
-        [ -z "$user" ] && continue
-        
-        # Skip common system users
+    cut -d: -f1 /etc/trueuserdomains 2>/dev/null | while IFS= read -r user; do
+        [ -n "$user" ] || continue
         case "$user" in
-            root|bin|daemon|adm|lp|sync|shutdown|halt|mail|operator|games|ftp|nobody|systemd-*|dbus|mysql|postgres|apache|nginx|www-data|www|syslog)
-                continue
-                ;;
-            _*)
-                continue
-                ;;
-            *)
-                echo "$user"
-                ;;
+            root|bin|daemon|adm|lp|sync|shutdown|halt|mail|operator|games|ftp|nobody|systemd-*|dbus|mysql|postgres|apache|nginx|www-data|www|syslog|_*) continue ;;
+            *) echo "$user" ;;
         esac
     done
 }
 
-# ===== Site Information Functions =====
-get_site_user_cpanel() {
-    local site="$1"
-    grep 'user:' /var/cpanel/userdata/*/"$site" 2>/dev/null | awk '{print $2}'
-}
-
-get_site_path_cpanel() {
-    local site="$1"
-    grep -R "^documentroot:" /var/cpanel/userdata/*/$site 2>/dev/null | awk '{print $2}'
+get_all_system_users() {
+    getent passwd | awk -F: '$3 >= 1000 && $3 < 65534 && $6 ~ /^\/home\// {print $1}'
 }
 
 get_site_info_plesk() {
-    local site="$1"
-    plesk db -BN -e "select name, login, www_root from domains join hosting on domains.id=hosting.dom_id join sys_users on hosting.sys_user_id=sys_users.id where name='${site}'" 2>/dev/null
+    plesk db -BN -e "select name, login, www_root from domains join hosting on domains.id=hosting.dom_id join sys_users on hosting.sys_user_id=sys_users.id where name='${1}'" 2>/dev/null
 }
 
 get_plesk_wp_cli() {
@@ -162,49 +106,30 @@ get_cpanel_wp_cli() {
     echo "/opt/cpanel/ea-php81/root/usr/bin/php -dmemory_limit=-1 /usr/local/bin/wp"
 }
 
-# ===== System Information Functions =====
 print_header() {
-    local site="$1"
-    local user="$2"
-    local path="$3"
-    
     printf '\n%s=============================================================\n' "$BOLD"
-    printf 'Website : %s\n' "$site"
-    printf 'User    : %s\n' "$user"
-    printf 'Path    : %s\n' "$path"
+    printf 'Website : %s\nUser    : %s\nPath    : %s\n' "$1" "$2" "$3"
     printf '=============================================================%s\n\n' "$RESET"
 }
 
 check_active_processes() {
-    local user="$1"
-    
     printf '%sActive Processes:%s\n' "$BOLD" "$RESET"
-    local process=$(ps -u "$user" -U "$user" uf 2>/dev/null | sed '1d')
-    if [ -z "$process" ]; then
-        echo "No Active Processes Found"
-    else
-        echo "$process"
-    fi
+    local process
+    process=$(ps -u "$1" -U "$1" uf 2>/dev/null | sed '1d')
+    [ -n "$process" ] && echo "$process" || echo "No Active Processes Found"
 }
 
 check_cron_jobs() {
-    local user="$1"
-    
     printf '\n%sCron Jobs:%s\n' "$BOLD" "$RESET"
-    crontab -l -u "$user" 2>/dev/null || echo "No cron jobs found."
+    crontab -l -u "$1" 2>/dev/null || echo "No cron jobs found."
 }
 
 check_ssh_keys() {
-    local home="$1"
-    
+    local home="$1" keys
     printf '\n%sSSH Keys:%s\n' "$BOLD" "$RESET"
     if [ -f "$home/.ssh/authorized_keys" ]; then
-        local keys=$(grep -cv '^$' "$home/.ssh/authorized_keys" 2>/dev/null)
-        if [ "$keys" -gt 0 ]; then
-            echo "Found $keys SSH key(s)"
-        else
-            echo "authorized_keys exists but is empty."
-        fi
+        keys=$(grep -cv '^$' "$home/.ssh/authorized_keys" 2>/dev/null)
+        [ "${keys:-0}" -gt 0 ] && echo "Found $keys SSH key(s)" || echo "authorized_keys exists but is empty."
     else
         echo "authorized_keys not found."
     fi
@@ -212,223 +137,148 @@ check_ssh_keys() {
 
 check_suspicious_directories() {
     local home="$1"
-    
     printf '\n%sSuspicious Directories:%s\n' "$BOLD" "$RESET"
     [ -d "$home/.local" ] && ls -l "$home/.local/" 2>/dev/null
     [ -d "$home/.config" ] && ls -l "$home/.config/" 2>/dev/null
 }
 
-# ===== Main WordPress Check Function =====
+# Run the checks through stdin instead of embedding them in bash -c "...".
+# The quoted heredoc prevents the parent shell from expanding WP-CLI variables.
 perform_wordpress_checks() {
-    local site_path="$1"
-    local user="$2"
-    local wp_cli="$3"
-    
-    # Extract site name from path for display
-    local site=$(basename "$site_path")
-    local home=$(get_home_from_user "$user")
-    
+    local site_path="$1" user="$2" wp_cli="$3" site home
+    site=$(basename "$site_path")
+    home=$(get_home_from_user "$user")
+
     print_header "$site" "$user" "$site_path"
-    
     check_active_processes "$user"
     check_cron_jobs "$user"
     check_ssh_keys "$home"
     check_suspicious_directories "$home"
-    
-    # Run WordPress checks as the target user
-    sudo -u "$user" bash -c "
-        $wp_cli option get home --path=\"$site_path\" --skip-plugins --skip-themes 2>/dev/null
-        local path="$1"
-        local wp_cli="$2"
 
-        printf '\n%sChecking WordPress Version%s\n' \"$BOLD\" \"$RESET\"
+    sudo -u "$user" bash -s -- "$site_path" "$wp_cli" "$BOLD" "$RESET" <<'WORDPRESS_CHECKS'
+path="$1"
+wp_cli_string="$2"
+BOLD="$3"
+RESET="$4"
 
-        local version
-        local version_status
-        local printable_version_status=''
+# cPanel/Plesk commands may contain a PHP interpreter and arguments. Split the
+# trusted command string once, then invoke it as an array (not through eval).
+read -r -a wp_cli <<< "$wp_cli_string"
+wp() { "${wp_cli[@]}" "$@"; }
 
-        version=$($wp_cli core version --path=\"$path\" 2>/dev/null)
+wp option get home --path="$path" --skip-plugins --skip-themes 2>/dev/null
 
-        if [[ -z \"$version\" ]]; then
-            printf '\nUnable to determine the installed WordPress version\n'
-            return 1
-        fi
+printf '\n%sChecking WordPress Version%s\n' "$BOLD" "$RESET"
+version=$(wp core version --path="$path" --skip-plugins --skip-themes 2>/dev/null)
+if [ -z "$version" ]; then
+    printf '\nUnable to determine the installed WordPress version\n'
+else
+    latest_version=$(curl -fsS --max-time 10 \
+        'https://api.wordpress.org/core/version-check/1.7/' 2>/dev/null | \
+        jq -r '[.offers[]? | select(.response == "latest") | .version] | .[0] // empty')
 
-        version_status=\"$(curl -fsS --max-time 10 \
-            'https://api.wordpress.org/core/stable-check/1.0/' 2>/dev/null |
-            grep -F \"\"$version\"\" |
-            head -1 |
-            cut -d'\"' -f4)\"
+    if [ -z "$latest_version" ]; then
+        printf '\nInstalled WordPress version: %s (latest version unavailable)\n' "$version"
+    elif [ "$version" = "$latest_version" ]; then
+        printf '\nInstalled WordPress version: %s (up to date)\n' "$version"
+    else
+        printf '\nInstalled WordPress version: %s (update available: %s)\n' "$version" "$latest_version"
+    fi
+fi
 
-        if [[ -n \"$version_status\" ]]; then
-            printable_version_status=\" ($version_status)\"
-        else
-            printable_version_status=\" (status unavailable)\"
-        fi
+core=$(wp core verify-checksums --path="$path" --skip-plugins --skip-themes 2>&1)
+printf '\n%sFiles Failed Checksum Verification:%s\n' "$BOLD" "$RESET"
+echo "$core" | awk '/doesn.t verify against checksum/ {print $7}'
+printf '\n%sUnexpected Files:%s\n' "$BOLD" "$RESET"
+echo "$core" | awk '/should not exist/ {print $6}'
 
-        printf '\nInstalled WordPress version: %s%s\n' \
-            \"$version\" \"$printable_version_status\"
-        
-       # printf '\n${BOLD}Checking WordPress Version${RESET}\n'
-       # version_check=\$($wp_cli core check-update --format=count 2>/dev/null)
-       # if [[ \${version_check:-0} -eq 0 ]]; then
-       #     printf '\nWordPress core is at the latest version\n'
-       # else
-       #     printf '\nWordPress core update available\n'
-       # fi
-        
-        core=\$($wp_cli core verify-checksums --path=\"$site_path\" --skip-plugins --skip-themes 2>&1)
-        printf '\n${BOLD}Files Failed Checksum Verification:${RESET}\n'
-        echo \"\$core\" | awk '/doesn.t verify against checksum/ {print \$7}'
-        printf '\n${BOLD}Unexpected Files:${RESET}\n'
-        echo \"\$core\" | awk '/should not exist/ {print \$6}'
-        
-        printf '\n${BOLD}Plugins Failed Checksum Verification:${RESET}\n'
-        $wp_cli plugin verify-checksums --all --format=json --skip-plugins --skip-themes --path=\"$site_path\" 2>/dev/null | jq -r '.[].plugin_name' | uniq
-        
-        printf '\n${BOLD}Plugins That Could Not Be Verified:${RESET}\n'
-        $wp_cli plugin verify-checksums --all --skip-plugins --skip-themes --path=\"$site_path\" 2>&1 | grep 'Could not retrieve the checksums' | awk '{print \$12}' | tr -d ','
-        
-        printf '\n${BOLD}Outdated Plugins:${RESET}\n'
-        $wp_cli plugin list 2>/dev/null --update=available --path=\"$site_path\" --skip-plugins --skip-themes
-        
-        printf '\n${BOLD}Outdated Themes:${RESET}\n'
-        $wp_cli theme list 2>/dev/null --update=available --path=\"$site_path\" --skip-plugins --skip-themes
-        
-        printf '\n${BOLD}Administrator Accounts:${RESET}\n'
-        $wp_cli user list 2>/dev/null --role=administrator --path=\"$site_path\" --skip-plugins --skip-themes
-        
-        printf '\n${BOLD}Active Admin Sessions:${RESET}\n'
-        ids=\$($wp_cli user list --role=administrator --field=ID --path=\"$site_path\" --skip-plugins --skip-themes 2>/dev/null)
-        for ID in \$ids; do
-            display_name=\$($wp_cli user get \"\$ID\" --field=display_name --path=\"$site_path\" --skip-plugins --skip-themes 2>/dev/null)
-            printf '\n${BOLD}Existing sessions for administrator User:(%s)${RESET}\n' \"\$display_name\"
-            $wp_cli user session list \"\$ID\" --path=\"$site_path\" --skip-plugins --skip-themes --fields=login_time,ip 2>/dev/null
-        done
-        
-        printf '\n${BOLD}Resetting WordPress Salts:${RESET}\n'
-        $wp_cli config shuffle-salts --path=\"$site_path\" --skip-plugins --skip-themes 2>/dev/null
-    "
+printf '\n%sPlugins Failed Checksum Verification:%s\n' "$BOLD" "$RESET"
+wp plugin verify-checksums --all --format=json --skip-plugins --skip-themes --path="$path" 2>/dev/null | jq -r '.[].plugin_name' | uniq
+
+printf '\n%sPlugins That Could Not Be Verified:%s\n' "$BOLD" "$RESET"
+wp plugin verify-checksums --all --skip-plugins --skip-themes --path="$path" 2>&1 | grep 'Could not retrieve the checksums' | awk '{print $12}' | tr -d ','
+
+printf '\n%sOutdated Plugins:%s\n' "$BOLD" "$RESET"
+wp plugin list --update=available --path="$path" --skip-plugins --skip-themes 2>/dev/null
+
+printf '\n%sOutdated Themes:%s\n' "$BOLD" "$RESET"
+wp theme list --update=available --path="$path" --skip-plugins --skip-themes 2>/dev/null
+
+printf '\n%sAdministrator Accounts:%s\n' "$BOLD" "$RESET"
+wp user list --role=administrator --path="$path" --skip-plugins --skip-themes 2>/dev/null
+
+printf '\n%sActive Admin Sessions:%s\n' "$BOLD" "$RESET"
+ids=$(wp user list --role=administrator --field=ID --path="$path" --skip-plugins --skip-themes 2>/dev/null)
+for ID in $ids; do
+    display_name=$(wp user get "$ID" --field=display_name --path="$path" --skip-plugins --skip-themes 2>/dev/null)
+    printf '\n%sExisting sessions for administrator User:(%s)%s\n' "$BOLD" "$display_name" "$RESET"
+    wp user session list "$ID" --path="$path" --skip-plugins --skip-themes --fields=login_time,ip 2>/dev/null
+done
+
+printf '\n%sResetting WordPress Salts:%s\n' "$BOLD" "$RESET"
+wp config shuffle-salts --path="$path" --skip-plugins --skip-themes 2>/dev/null
+WORDPRESS_CHECKS
 }
 
-# ===== Control Panel Handlers =====
+scan_user_sites() {
+    local user="$1" wp_cli="$2" site_path
+    while IFS= read -r site_path; do
+        perform_wordpress_checks "$site_path" "$user" "$wp_cli"
+    done < <(find_wordpress_sites "$user")
+}
+
 handle_cpanel_sites() {
-    local wp_cli=$(get_cpanel_wp_cli)
-    
+    local wp_cli
+    wp_cli=$(get_cpanel_wp_cli)
     if [ -n "$TARGET_USER" ]; then
-        # Scan only specified user
-        if ! id "$TARGET_USER" >/dev/null 2>&1; then
-            echo "Error: User $TARGET_USER does not exist"
-            exit 1
-        fi
-        
-        find_wordpress_sites "$TARGET_USER" | while read -r site_path; do
-            perform_wordpress_checks "$site_path" "$TARGET_USER" "$wp_cli"
-        done
+        id "$TARGET_USER" >/dev/null 2>&1 || { echo "Error: User $TARGET_USER does not exist"; exit 1; }
+        scan_user_sites "$TARGET_USER" "$wp_cli"
     else
-        # Scan all cPanel users
-        get_all_cPanel_users | while read -r user; do
-            find_wordpress_sites "$user" | while read -r site_path; do
-                perform_wordpress_checks "$site_path" "$user" "$wp_cli"
-            done
-        done
+        while IFS= read -r user; do scan_user_sites "$user" "$wp_cli"; done < <(get_all_cPanel_users)
     fi
 }
 
 handle_plesk_sites() {
-    local wp_cli=$(get_plesk_wp_cli)
-    
+    local wp_cli site initial_data user path
+    wp_cli=$(get_plesk_wp_cli)
     if [ -n "$TARGET_USER" ]; then
-        # Scan only specified user
-        if ! id "$TARGET_USER" >/dev/null 2>&1; then
-            echo "Error: User $TARGET_USER does not exist"
-            exit 1
-        fi
-        
-        find_wordpress_sites "$TARGET_USER" | while read -r site_path; do
-            perform_wordpress_checks "$site_path" "$TARGET_USER" "$wp_cli"
-        done
-    else
-        # Scan all Plesk sites
-        while IFS= read -r site; do
-            [ -z "$site" ] && continue
-            
-            local initial_data=$(get_site_info_plesk "$site")
-            local user=$(echo "$initial_data" | awk '{print $2}')
-            
-            if [ -z "$user" ]; then
-                continue
-            fi
-            
-            local path=$(echo "$initial_data" | awk '{print $3}')
-            
-            if ! is_valid_wordpress_install "$path"; then
-                continue
-            fi
-            
-            perform_wordpress_checks "$path" "$user" "$wp_cli"
-            
-        done < <(plesk bin site -l 2>/dev/null)
+        id "$TARGET_USER" >/dev/null 2>&1 || { echo "Error: User $TARGET_USER does not exist"; exit 1; }
+        scan_user_sites "$TARGET_USER" "$wp_cli"
+        return
     fi
+    while IFS= read -r site; do
+        [ -n "$site" ] || continue
+        initial_data=$(get_site_info_plesk "$site")
+        user=$(echo "$initial_data" | awk '{print $2}')
+        path=$(echo "$initial_data" | awk '{print $3}')
+        [ -n "$user" ] && is_valid_wordpress_install "$path" && perform_wordpress_checks "$path" "$user" "$wp_cli"
+    done < <(plesk bin site -l 2>/dev/null)
 }
 
 handle_generic_scan() {
-    local wp_cli=""
-    
-    # Determine PHP CLI based on control panel
-    local cms=$(detect_control_panel)
+    local wp_cli cms user
+    cms=$(detect_control_panel)
     case "$cms" in
-        cpanel)
-            wp_cli=$(get_cpanel_wp_cli)
-            ;;
-        plesk)
-            wp_cli=$(get_plesk_wp_cli)
-            ;;
-        *)
-            # Fall back to system wp-cli
-            wp_cli="wp"
-            ;;
+        cpanel) wp_cli=$(get_cpanel_wp_cli) ;;
+        plesk) wp_cli=$(get_plesk_wp_cli) ;;
+        *) wp_cli="wp" ;;
     esac
-    
     if [ -n "$TARGET_USER" ]; then
-        # Scan only specified user
-        if ! id "$TARGET_USER" >/dev/null 2>&1; then
-            echo "Error: User $TARGET_USER does not exist"
-            exit 1
-        fi
-        
-        find_wordpress_sites "$TARGET_USER" | while read -r site_path; do
-            perform_wordpress_checks "$site_path" "$TARGET_USER" "$wp_cli"
-        done
+        id "$TARGET_USER" >/dev/null 2>&1 || { echo "Error: User $TARGET_USER does not exist"; exit 1; }
+        scan_user_sites "$TARGET_USER" "$wp_cli"
     else
-        # Scan all users on the system
-        get_all_system_users | while read -r user; do
-            find_wordpress_sites "$user" | while read -r site_path; do
-                perform_wordpress_checks "$site_path" "$user" "$wp_cli"
-            done
-        done
+        while IFS= read -r user; do scan_user_sites "$user" "$wp_cli"; done < <(get_all_system_users)
     fi
 }
 
-# ===== Main Execution =====
 main() {
     setup_colors
     check_dependencies
     check_script_mode "$@"
-    
-    local cms=$(detect_control_panel)
-    
-    case "$cms" in
-        cpanel)
-            handle_cpanel_sites
-            ;;
-        plesk)
-            handle_plesk_sites
-            ;;
-        *)
-            # Generic scanning for unsupported control panels
-            handle_generic_scan
-            ;;
+    case "$(detect_control_panel)" in
+        cpanel) handle_cpanel_sites ;;
+        plesk) handle_plesk_sites ;;
+        *) handle_generic_scan ;;
     esac
 }
 
