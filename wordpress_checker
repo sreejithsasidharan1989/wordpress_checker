@@ -61,15 +61,23 @@ find_wordpress_sites() {
     local user="$1" home="/home/$user"
     [ -d "$home" ] || return 0
 
-    local search_dir wp_config path
-    local search_dirs=("$home/public_html" "$home/www" "$home/htdocs" "$home")
-    for search_dir in "${search_dirs[@]}"; do
-        [ -d "$search_dir" ] && [ -r "$search_dir" ] || continue
-        while IFS= read -r wp_config; do
-            path=$(dirname "$wp_config")
-            is_valid_wordpress_install "$path" && echo "$path"
-        done < <(find "$search_dir" -maxdepth 4 -type f -name wp-config.php 2>/dev/null)
-    done
+    # Searching the home directory already includes public_html, www, and
+    # htdocs. Searching those directories separately caused the same site to
+    # be emitted multiple times.
+    local wp_config path canonical_path
+    while IFS= read -r wp_config; do
+        path=$(dirname "$wp_config")
+
+        # Resolve symlinks so a site found through two paths is still emitted
+        # only once. Fall back to the original path if realpath is unavailable.
+        if command -v realpath >/dev/null 2>&1; then
+            canonical_path=$(realpath -e "$path" 2>/dev/null) || canonical_path="$path"
+        else
+            canonical_path="$path"
+        fi
+
+        is_valid_wordpress_install "$canonical_path" && printf '%s\n' "$canonical_path"
+    done < <(find "$home" -maxdepth 4 -type f -name wp-config.php -print 2>/dev/null | sort -u) | sort -u
 }
 
 get_home_from_user() {
@@ -142,8 +150,6 @@ check_suspicious_directories() {
     [ -d "$home/.config" ] && ls -l "$home/.config/" 2>/dev/null
 }
 
-# Run the checks through stdin instead of embedding them in bash -c "...".
-# The quoted heredoc prevents the parent shell from expanding WP-CLI variables.
 perform_wordpress_checks() {
     local site_path="$1" user="$2" wp_cli="$3" site home
     site=$(basename "$site_path")
@@ -161,8 +167,6 @@ wp_cli_string="$2"
 BOLD="$3"
 RESET="$4"
 
-# cPanel/Plesk commands may contain a PHP interpreter and arguments. Split the
-# trusted command string once, then invoke it as an array (not through eval).
 read -r -a wp_cli <<< "$wp_cli_string"
 wp() { "${wp_cli[@]}" "$@"; }
 
