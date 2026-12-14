@@ -193,8 +193,66 @@ fi
 core=$(wp core verify-checksums --path="$path" --skip-plugins --skip-themes 2>&1)
 printf '\n%sFiles Failed Checksum Verification:%s\n' "$BOLD" "$RESET"
 echo "$core" | awk '/doesn.t verify against checksum/ {print $7}'
+unexpected_files=$(printf '%s\n' "$core" | sed -n 's/^.*should not exist: //p')
 printf '\n%sUnexpected Files:%s\n' "$BOLD" "$RESET"
-echo "$core" | awk '/should not exist/ {print $6}'
+if [ -n "$unexpected_files" ]; then
+    printf '%s\n' "$unexpected_files"
+
+    site_root=$(realpath -e "$path") || {
+        printf 'Unable to resolve WordPress path; unexpected files were not removed.\n' >&2
+        site_root=""
+    }
+    metadata_dir="$site_root/wordpress_checker"
+    metadata_file="$metadata_dir/unwanted-meta.txt"
+
+    if [ -n "$site_root" ] && [ ! -L "$metadata_dir" ] &&
+        mkdir -p "$metadata_dir" && [ ! -L "$metadata_file" ]; then
+        while IFS= read -r unexpected_file; do
+            [ -n "$unexpected_file" ] || continue
+            case "$unexpected_file" in
+                /*|../*|*/../*|*/..|.|..)
+                    printf 'Skipping unsafe unexpected path: %s\n' "$unexpected_file" >&2
+                    continue
+                    ;;
+                wordpress_checker/unwanted-meta.txt)
+                    printf 'Skipping metadata log file reported as unexpected.\n' >&2
+                    continue
+                    ;;
+            esac
+
+            file_path="$site_root/$unexpected_file"
+            parent_path=$(realpath -e "$(dirname "$file_path")" 2>/dev/null) || {
+                printf 'Skipping missing or unresolved unexpected file: %s\n' "$unexpected_file" >&2
+                continue
+            }
+            case "$parent_path/" in
+                "$site_root/"*) ;;
+                *)
+                    printf 'Skipping unexpected path outside WordPress directory: %s\n' "$unexpected_file" >&2
+                    continue
+                    ;;
+            esac
+
+            if [ -f "$file_path" ] || [ -L "$file_path" ]; then
+                if stat -c 'Modified: %y - Changed: %z - Birth: %w - %n' -- "$file_path" >> "$metadata_file"; then
+                    if rm -- "$file_path"; then
+                        printf 'Removed unexpected file: %s\n' "$unexpected_file"
+                    else
+                        printf 'Failed to remove unexpected file: %s\n' "$unexpected_file" >&2
+                    fi
+                else
+                    printf 'Failed to record metadata; unexpected file was not removed: %s\n' "$unexpected_file" >&2
+                fi
+            else
+                printf 'Skipping non-file unexpected path: %s\n' "$unexpected_file" >&2
+            fi
+        done <<< "$unexpected_files"
+    else
+        printf 'Unable to prepare %s; unexpected files were not removed.\n' "$metadata_file" >&2
+    fi
+else
+    printf 'None\n'
+fi
 
 printf '\n%sPlugins Failed Checksum Verification:%s\n' "$BOLD" "$RESET"
 wp plugin verify-checksums --all --format=json --skip-plugins --skip-themes --path="$path" 2>/dev/null | jq -r '.[].plugin_name' | uniq
